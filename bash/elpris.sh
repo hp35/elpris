@@ -425,50 +425,43 @@ function DisplaySpotPrices()
             PrintLineSeparator
         fi
 
-        $JQ --raw-output '
-            .[] | "\(.time_start) \(.SEK_per_kWh)"
-            ' "$FILENAME.json" | while read time_start sek; do
-            #
-            # Convert from UTC to local time.
-            #
-            local_time=$(date -d "$time_start" +"%Y-%m-%d %H:%M:%S")
-
-            #
-            # Convert from SEK to öre (SEK*100)
-            #
-            ore=$($AWK "BEGIN { printf \"%.1f\", $sek * 100 }")
-
-            #
-            # Determine the number n of blank spaces for placement of the '|'
-            # marker, as well as the complementary number nc in order to fill
-            # up the remainder of the row of the table.
-            #
-            n=$($AWK "BEGIN {
-                     printf \"%d\",
-                       $GRAPHWIDTH*($ore-($price_min))/($price_max-($price_min))
-                  }")
-            nc=$($AWK "BEGIN { printf \"%d\", $GRAPHWIDTH - $n }")
-            if [[ "$FANCYBOX" == "true" ]]; then
-                printf '\u2502'   # '│', Unicode vertical bar
-                printf "%-21s %11s " "$local_time" "$ore"
-                printf '\u2502'   # '│', Unicode vertical bar
-            else
-                printf "%-22s %8s %3c" "$local_time" "$ore" "|"
-            fi
-
-            #
-            # Print the low/high '|' marker in a simple graph, with n leading
-            # and nc training spaces.
-            #
-            for k in $(seq 1 $n); do printf ":"; done; printf "|"
-            for k in $(seq 1 $nc); do printf " "; done;
-            if [[ "$FANCYBOX" == "true" ]]; then
-                printf '\u2502\n' # '│', Unicode vertical bar
-            else
-                printf "|\n"
-            fi
-
-        done
+        paste <(
+            $JQ --raw-output '.[].time_start' "$FILENAME.json" | \
+                date -f - +"%Y-%m-%d %H:%M:%S"
+        ) <(
+            $JQ --raw-output '.[].SEK_per_kWh' "$FILENAME.json"
+        ) | $AWK -F'\t' \
+            -v graphwidth="$GRAPHWIDTH" \
+            -v price_min="$price_min" \
+            -v price_max="$price_max" \
+            -v fancy="$FANCYBOX" \
+            -v bar="$(printf '\u2502')" '
+            BEGIN {
+                span = price_max - price_min
+            }
+            {
+                local_time = $1
+                ore_s = sprintf("%.1f", $2 * 100)
+                ore = ore_s + 0
+                if (span == 0) {
+                    n = 0
+                } else {
+                    n = int(graphwidth * (ore - price_min) / span)
+                }
+                nc = graphwidth - n
+                graph = ""
+                for (k = 1; k <= n; k++) graph = graph ":"
+                graph = graph "|"
+                for (k = 1; k <= nc; k++) graph = graph " "
+                if (fancy == "true") {
+                    printf "%s%-21s %11s %s%s%s\n", \
+                        bar, local_time, ore_s, bar, graph, bar
+                } else {
+                    printf "%-22s %8s %3c%s|\n", \
+                        local_time, ore_s, "|", graph
+                }
+            }
+        '
 
     elif [ "$HOURMODE" = "true" ]; then
 
@@ -491,7 +484,8 @@ function DisplaySpotPrices()
         fi
 
         #
-        # Aggregate per hour: mean, min, max
+        # Aggregate per hour: mean, min, max, and render all rows in a single
+        # AWK pass to avoid per-row process spawning overhead.
         #
         $JQ --raw-output '
             group_by(.time_start[0:13])[] |
@@ -502,90 +496,80 @@ function DisplaySpotPrices()
                     max:  (map(.SEK_per_kWh) | max)
                 } |
                 "\(.hour) \(.mean) \(.min) \(.max)"
-            ' "$FILENAME.json" | while read hour mean min max; do
+            ' "$FILENAME.json" | $AWK \
+            -v graphwidth="$GRAPHWIDTH" \
+            -v price_min="$price_min" \
+            -v price_max="$price_max" \
+            -v breakpoint="$BREAKPOINT" \
+            -v fancy="$FANCYBOX" \
+            -v bar="$(printf '\u2502')" \
+            -v red="$(printf "$RED")" \
+            -v yellow="$(printf "$YELLOW")" \
+            -v blue="$(printf "$BLUE")" \
+            -v white="$(printf "$WHITE")" \
+            -v brightwhite="$(printf "$BRIGHTWHITE")" \
+            -v nc="$(printf "$NC")" '
+            BEGIN {
+                span = price_max - price_min
+                bp = sprintf("%1.2f", breakpoint * span) + 0
+            }
+            {
+                hour = $1
+                local_hour = substr(hour, 1, 10) " " substr(hour, 12, 2) ":00:00"
+                mean_s = sprintf("%.1f", $2 * 100)
+                min_s  = sprintf("%.1f", $3 * 100)
+                max_s  = sprintf("%.1f", $4 * 100)
+                mean_ore = mean_s + 0
+                min_ore  = min_s + 0
+                max_ore  = max_s + 0
+                dore_s = sprintf("%.1f", (max_ore - min_ore) / 2.0)
 
-            #
-            # Convert from UTC to local time.
-            #
-            local_hour=$(date -d "$hour:00" +"%Y-%m-%d %H:%M:%S")
-            mean_ore=$($AWK "BEGIN { printf \"%.1f\", ($mean)*100 }")
-            min_ore=$($AWK "BEGIN { printf \"%.1f\", ($min)*100 }")
-            max_ore=$($AWK "BEGIN { printf \"%.1f\", ($max)*100 }")
-            dore=$($AWK "BEGIN { printf \"%.1f\", (($max_ore)-($min_ore))/2.0 }")
+                if (span == 0) {
+                    pos_mean = 0; pos_min = 0; pos_max = 0
+                } else {
+                    pos_mean = int(graphwidth * (mean_ore - price_min) / span)
+                    pos_min  = int(graphwidth * (min_ore  - price_min) / span)
+                    pos_max  = int(graphwidth * (max_ore  - price_min) / span)
+                }
 
-            #
-            # Scale positions relative to daily min/max
-            #
-            pos_mean=$($AWK "BEGIN {
-                if ($price_max==$price_min) print 0;
-                else printf \"%d\", $GRAPHWIDTH*(($mean_ore)-($price_min))\
-                                           /(($price_max)-($price_min))
-            }")
-            pos_min=$($AWK "BEGIN {
-                if ($price_max==$price_min) print 0;
-                else printf \"%d\", $GRAPHWIDTH*(($min_ore)-($price_min))\
-                                           /(($price_max)-($price_min))
-            }")
-            pos_max=$($AWK "BEGIN {
-                if ($price_max==$price_min) print 0;
-                else printf \"%d\", $GRAPHWIDTH*(($max_ore)-($price_min))\
-                                           /(($price_max)-($price_min))
-            }")
+                is_high = (bp < mean_ore)
+                if (fancy == "true") {
+                    if (is_high) {
+                        printf "%s%-19s %s%6s ± %4s%s %s", \
+                            bar, local_hour, blue, mean_s, dore_s, nc, bar
+                    } else {
+                        printf "%s%-19s %6s ± %4s %s", \
+                            bar, local_hour, mean_s, dore_s, bar
+                    }
+                } else {
+                    if (is_high) {
+                        printf "%-19s %s%6s ± %4s%s |", \
+                            local_hour, yellow, mean_s, dore_s, nc
+                    } else {
+                        printf "%-19s %6s ± %4s |", \
+                            local_hour, mean_s, dore_s
+                    }
+                }
 
-	    #
-            # Display the first half of the row, with time stamp, mean price
-            # and the measure of deviation.
-            #
-            bp=$($AWK "BEGIN { printf \"%1.2f\", \
-                       ($BREAKPOINT)*(($price_max)-($price_min)) }")
-            if [[ "$FANCYBOX" == "true" ]]; then
-                printf '\u2502'   # '│', Unicode vertical bar
-                if (( $(echo "$bp < $mean_ore" |bc -l) )); then
-                    printf "%-19s ${BLUE}%6s ± %-4s${NC} " \
-                                "$local_hour" "$mean_ore" "$dore"
-                    printf '\u2502'   # '│', Unicode vertical bar
-                else
-                    printf "%-19s %6s ± %-4s " "$local_hour" "$mean_ore" "$dore"
-                    printf '\u2502'   # '│', Unicode vertical bar
-                fi
-            else
-                if (( $(echo "$bp < $mean_ore" |bc -l) )); then
-                    printf "%-19s ${YELLOW}%6s ± %-4s${NC} |" \
-                                "$local_hour" "$mean_ore" "$dore"
-                else
-                    printf "%-19s %6s ± %-4s |" "$local_hour" "$mean_ore" "$dore"
-                fi
-            fi
-
-            #
-            # Display the second half of the row, with position indicators
-            # for the mean and deviation, to get a "graph-like" evolution
-            # of the price of electricity over the day. If the price is above
-            # the breakpoint (typically the default value of BREAKPOINT being
-            # 80% between the minimum and maximum quarterly price of
-            # electricity during the day), then the marker is colored in red.
-            #
-            for ((i=0;i<=GRAPHWIDTH;i++)); do
-                if [[ $i -eq $pos_mean ]]; then
-                    if (( $(echo "$bp < $mean_ore" |bc -l) )); then
-                        printf "${RED}*${NC}"
-                    else
-                        printf "${BRIGHTWHITE}*${NC}"
-                    fi
-                elif [[ $i -eq $pos_min || $i -eq $pos_max ]]; then
-                    printf "${WHITE}|${NC}"
-                elif (($pos_min < $i && $i < $pos_max)); then
-                    printf "${WHITE}-${NC}"
-                else
-                    printf " "
-                fi
-            done
-            if [[ "$FANCYBOX" == "true" ]]; then
-                printf '\u2502\n'   # '│', Unicode vertical bar
-            else
-                printf "|\n"
-            fi
-        done
+                graph = ""
+                for (i = 0; i <= graphwidth; i++) {
+                    if (i == pos_mean) {
+                        graph = graph (is_high ? red "*" nc : brightwhite "*" nc)
+                    } else if (i == pos_min || i == pos_max) {
+                        graph = graph white "|" nc
+                    } else if (pos_min < i && i < pos_max) {
+                        graph = graph white "-" nc
+                    } else {
+                        graph = graph " "
+                    }
+                }
+                if (fancy == "true") {
+                    printf "%s%s\n", graph, bar
+                } else {
+                    printf "%s|\n", graph
+                }
+            }
+        '
 
     fi
 
@@ -657,47 +641,41 @@ function SaveSpotPrices()
         fi
 
         if [ "$HOURMODE" = "false" ]; then
-            $JQ --raw-output '
-                .[] | "\(.time_start) \(.SEK_per_kWh)"
-            ' "$FILENAME.json" | while read time_start sek; do
-                #
-                # Convert from UTC to local time.
-                #
-                local_time=$(date -d "$time_start" +"%Y-%m-%d %H:%M:%S")
-
-                #
-                # Convert from SEK to öre (SEK*100)
-                #
-                ore=$($AWK "BEGIN { printf \"%.1f\", $sek * 100 }")
-
-                #
-                # Determine the number n of blank spaces for placement of the '|'
-                # marker, as well as the complementary number nc in order to fill
-                # up the remainder of the row of the table.
-                #
-                n=$($AWK "BEGIN {
-                   printf \"%d\",
-                      $GRAPHWIDTH*($ore-($price_min))/($price_max-($price_min))
-                    }")
-                nc=$($AWK "BEGIN { printf \"%d\", $GRAPHWIDTH - $n }")
-                if [[ "$typ" == "graph" ]] ; then
-                    printf "%-22s %8s %3c" "$local_time" "$ore" "|" >> $OUTFILE
-                    #
-                    # Print the low/high '|' marker in a simple graph, with
-                    # n leading and nc training spaces.
-                    #
-                    for k in $(seq 1 $n); do
-                        printf " "  >> $OUTFILE;
-                    done;
-                    printf "|" >> $OUTFILE
-                    for k in $(seq 1 $nc); do
-                        printf " " >> $OUTFILE;
-                    done;
-                    printf "|\n" >> $OUTFILE
-                elif [[ "$typ" == "nograph" ]] ; then
-                    printf "%-22s %8s\n" "$local_time" "$ore" >> $OUTFILE
-                fi
-            done
+            paste <(
+                $JQ --raw-output '.[].time_start' "$FILENAME.json" | \
+                    date -f - +"%Y-%m-%d %H:%M:%S"
+            ) <(
+                $JQ --raw-output '.[].SEK_per_kWh' "$FILENAME.json"
+            ) | $AWK -F'\t' \
+                -v graphwidth="$GRAPHWIDTH" \
+                -v price_min="$price_min" \
+                -v price_max="$price_max" \
+                -v typ="$typ" '
+                BEGIN {
+                    span = price_max - price_min
+                }
+                {
+                    local_time = $1
+                    ore_s = sprintf("%.1f", $2 * 100)
+                    ore = ore_s + 0
+                    if (typ == "graph") {
+                        if (span == 0) {
+                            n = 0
+                        } else {
+                            n = int(graphwidth * (ore - price_min) / span)
+                        }
+                        nc = graphwidth - n
+                        graph = ""
+                        for (k = 1; k <= n; k++) graph = graph " "
+                        graph = graph "|"
+                        for (k = 1; k <= nc; k++) graph = graph " "
+                        printf "%-22s %8s %3c%s|\n", \
+                            local_time, ore_s, "|", graph
+                    } else if (typ == "nograph") {
+                        printf "%-22s %8s\n", local_time, ore_s
+                    }
+                }
+            ' >> "$OUTFILE"
 
         elif [ "$HOURMODE" = "true" ]; then
 
@@ -710,38 +688,39 @@ function SaveSpotPrices()
                     max:  (map(.SEK_per_kWh) | max)
                 } |
                 "\(.hour) \(.mean) \(.min) \(.max)"
-            ' "$FILENAME.json" | while read hour mean min max; do
-                local_hour=$(date -d "$hour:00" +"%H:00")
-                mean_ore=$($AWK "BEGIN { printf \"%.1f\", $mean * 100 }")
-                min_ore=$($AWK "BEGIN { printf \"%.1f\", $min * 100 }")
-                max_ore=$($AWK "BEGIN { printf \"%.1f\", $max * 100 }")
-                pos_mean=$($AWK "BEGIN {
-                    if ($price_max==$price_min) print 0;
-                    else printf \"%d\", $GRAPHWIDTH*($mean_ore-$price_min)\
-                                                /($price_max-$price_min)
-                }")
-                pos_min=$($AWK "BEGIN {
-                    if ($price_max==$price_min) print 0;
-                    else printf \"%d\", $GRAPHWIDTH*($min_ore-$price_min)\
-                                                /($price_max-$price_min)
-                }")
-                pos_max=$($AWK "BEGIN {
-                    if ($price_max==$price_min) print 0;
-                    else printf \"%d\", $GRAPHWIDTH*($max_ore-$price_min)\
-                                                /($price_max-$price_min)
-                }")
-                printf "%-16s %10s  |" "$local_hour" "$mean_ore" >> $OUTFILE
-                for ((i=0;i<=GRAPHWIDTH;i++)); do
-                    if [[ $i -eq $pos_mean ]]; then
-                        printf "|" >> $OUTFILE
-                    elif [[ $i -eq $pos_min || $i -eq $pos_max ]]; then
-                        printf "|" >> $OUTFILE
-                    else
-                        printf " " >> $OUTFILE
-                    fi
-                done
-                printf "|\n" >> $OUTFILE
-            done
+            ' "$FILENAME.json" | $AWK \
+                -v graphwidth="$GRAPHWIDTH" \
+                -v price_min="$price_min" \
+                -v price_max="$price_max" '
+                BEGIN {
+                    span = price_max - price_min
+                }
+                {
+                    local_hour = substr($1, 12, 2) ":00"
+                    mean_s = sprintf("%.1f", $2 * 100)
+                    min_s  = sprintf("%.1f", $3 * 100)
+                    max_s  = sprintf("%.1f", $4 * 100)
+                    mean_ore = mean_s + 0
+                    min_ore  = min_s + 0
+                    max_ore  = max_s + 0
+                    if (span == 0) {
+                        pos_mean = 0; pos_min = 0; pos_max = 0
+                    } else {
+                        pos_mean = int(graphwidth * (mean_ore - price_min) / span)
+                        pos_min  = int(graphwidth * (min_ore  - price_min) / span)
+                        pos_max  = int(graphwidth * (max_ore  - price_min) / span)
+                    }
+                    graph = ""
+                    for (i = 0; i <= graphwidth; i++) {
+                        if (i == pos_mean || i == pos_min || i == pos_max) {
+                            graph = graph "|"
+                        } else {
+                            graph = graph " "
+                        }
+                    }
+                    printf "%-16s %10s  |%s|\n", local_hour, mean_s, graph
+                }
+            ' >> "$OUTFILE"
 
         else
             echo "Unknown option for -t"
