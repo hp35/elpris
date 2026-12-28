@@ -15,7 +15,14 @@ and maximum.
 ## Using the script
 ```
   Syntax: ./elpris.sh [-h|-g|-z <zone>|-d <date>|-o <dir>|-c|-q|-b <brk>]
+                      [tomorrow]
   options:
+   tomorrow    Rather than displaying the price for electricity as of
+               today, instead parse and display the prices for tomorrow.
+               This option cannot be combined with the -d option, as
+               they potentially would be in conflict. Just consider the
+               'today' option as a simple way of calling the ELPRIS
+               script for next-day data.
    -h          Print this Help.
    -g          Print the GPL license notification.
    -z <zone>   Specify the zone for the spot price to be fetched, where

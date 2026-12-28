@@ -167,7 +167,14 @@ function Help()
   echo "Public License (GPLv3), at GitHub repo https://github.com/hp35/elpris"
   echo ""
   echo "Syntax: $0 [-h|-g|-z <zone>|-d <date>|-o <dir>|-c|-q|-b <break>]"
+  echo "                    [tomorrow]"
   echo "options:"
+  echo " tomorrow    Rather than displaying the price for electricity as of"
+  echo "             today, instead parse and display the prices for tomorrow."
+  echo "             This option cannot be combined with the -d option, as"
+  echo "             they potentially would be in conflict. Just consider the"
+  echo "             'today' option as a simple way of calling the ELPRIS"
+  echo "             script for next-day data."
   echo " -h          Print this Help."
   echo " -g          Print the GPL license notification."
   echo " -z <zone>   Specify the zone for the spot price to be fetched, where"
@@ -763,6 +770,26 @@ function CleanUp()
 }
 
 #
+# Handle the optional positional argument "tomorrow".  Remove it before
+# getopts so that it can be placed before or after the regular options.
+#
+TOMORROW="false"
+DATE_OPTION="false"
+ARGS=()
+for arg in "$@"; do
+    if [[ "$arg" == "tomorrow" ]]; then
+        if [[ "$TOMORROW" == "true" ]]; then
+            echo "Error: 'tomorrow' may only be specified once." >&2
+            exit 1
+        fi
+        TOMORROW="true"
+    else
+        ARGS+=("$arg")
+    fi
+done
+set -- "${ARGS[@]}"
+
+#
 # Parse any present command-line options.
 #
 while getopts ":hgz:d:o:cqb:f" option; do
@@ -811,6 +838,27 @@ while getopts ":hgz:d:o:cqb:f" option; do
         exit;;
    esac
 done
+shift "$((OPTIND - 1))"
+
+#
+# Reject unrecognized positional arguments and conflicting date selectors.
+#
+if [[ $# -gt 0 ]]; then
+    echo "Error: Unrecognized argument: $1" >&2
+    Help
+    exit 1
+fi
+
+if [[ "$TOMORROW" == "true" ]]; then
+    if [[ "$DATE_OPTION" == "true" ]]; then
+        echo "Error: 'tomorrow' cannot be combined with the -d option." >&2
+        exit 1
+    fi
+    YEAR=$(date -d "tomorrow" '+%Y')
+    MONTH=$(date -d "tomorrow" '+%m')
+    DAY=$(date -d "tomorrow" '+%d')
+    echo "Date specified to $YEAR/$MONTH/$DAY (tomorrow)."
+fi
 
 #
 # The 'main()' of the ELPRIS script. This is where we start as well as end.
