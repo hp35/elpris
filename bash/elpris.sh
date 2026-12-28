@@ -305,7 +305,7 @@ function FetchSpotPrice()
 {
     API="api/v1/prices/"$YEAR"/"$MONTH"-"$DAY"_"$ZONE".json"
     FETCHURL=$URL/$API
-    FILENAME="$OUTDIR/data-$ZONE-$YEAR$MONTH$DAY"
+    FILENAME="${OUTDIR%/}/data-$ZONE-$YEAR$MONTH$DAY"
     DATE=$YEAR/$MONTH/$DAY
     data="$($CURL -sSf "$FETCHURL")" || {
         echo "Warning: Failed to fetch data from $FETCHURL" >&2
@@ -320,6 +320,26 @@ function FetchSpotPrice()
         exit 1
     fi
     echo "$data" | $JQ '.' > "$FILENAME.json"
+
+    #
+    # Convert and save the fetched JSON data as a regular CSV file. This
+    # stage is omitted whenever the script is operating in "clean" mode.
+    #
+    if [ "$CLEANMODE" != "true" ]; then
+        $JQ --raw-output '
+            ["time_start", "time_end", "SEK_per_kWh", "EUR_per_kWh", "EXR"],
+              (.[] | [
+                 .time_start,
+                 .time_end,
+                 (.SEK_per_kWh | tostring),
+                 (.EUR_per_kWh | tostring),
+                 (.EXR | tostring)
+              ])
+           | @csv
+           ' "$FILENAME.json" > "$FILENAME.csv"
+        echo "Spot prices in JSON format saved to $FILENAME.json"
+        echo "Spot prices in CSV format saved to $FILENAME.csv"
+    fi
 
     #
     # If data was properly fetched, then start with generating the header
@@ -337,28 +357,6 @@ function FetchSpotPrice()
         echo "Spot price at quarterly rate for zone $ZONE, `date -u`."
         PrintLineSeparator
     fi
-
-    #
-    # Convert and save the fetched JSON data as a regular CSV file. This
-    # stage is omitted whenever the script is operating in "clean" mode.
-    #
-    if [ "$CLEANMODE" = "true" ]; then
-       return
-    fi
-
-    $JQ --raw-output '
-        ["time_start", "time_end", "SEK_per_kWh", "EUR_per_kWh", "EXR"],
-          (.[] | [
-             .time_start,
-             .time_end,
-             (.SEK_per_kWh | tostring),
-             (.EUR_per_kWh | tostring),
-             (.EXR | tostring)
-          ])
-       | @csv
-       ' "$FILENAME.json" > "$FILENAME.csv"
-    echo "Spot prices in JSON format saved to $FILENAME.json"
-    echo "Spot prices in CSV format saved to $FILENAME.csv"
     return 0
 }
 
@@ -627,9 +625,9 @@ function SaveSpotPrices()
     for typ in "${arr[@]}"
     do
         if [[ "$typ" == "graph" ]] ; then
-            OUTFILE="$OUTDIR/sum-$ZONE-$YEAR$MONTH$DAY-graph".txt
+            OUTFILE="${OUTDIR%/}/sum-$ZONE-$YEAR$MONTH$DAY-graph".txt
         elif [[ "$typ" == "nograph" ]] ; then
-            OUTFILE="$OUTDIR/sum-$ZONE-$YEAR$MONTH$DAY".txt
+            OUTFILE="${OUTDIR%/}/sum-$ZONE-$YEAR$MONTH$DAY".txt
         else
             echo "Unrecognized summary type $typ"
             exit 1
